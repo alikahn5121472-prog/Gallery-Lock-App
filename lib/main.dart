@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -95,8 +96,6 @@ class _StartScreenState extends State<StartScreen> {
   late final Future<Widget> _first = _pick();
 
   Future<Widget> _pick() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (!(prefs.getBool('guide_seen') ?? false)) return const GuideScreen();
     await PinStore.migrate();
     return await PinStore.exists()
         ? const NotepadScreen()
@@ -108,122 +107,6 @@ class _StartScreenState extends State<StartScreen> {
         future: _first,
         builder: (_, snap) => snap.data ?? const Scaffold(),
       );
-}
-
-// ---------------- First-run guide (shown only once) -----------------
-class GuideScreen extends StatefulWidget {
-  const GuideScreen({super.key});
-
-  @override
-  State<GuideScreen> createState() => _GuideScreenState();
-}
-
-class _GuideScreenState extends State<GuideScreen> {
-  static const _pages = [
-    (
-      Icons.note_alt_outlined,
-      'A notepad with a private gallery',
-      'The app opens as a normal notepad. You can write and save notes.',
-    ),
-    (
-      Icons.more_vert,
-      'Open the gallery',
-      'On the Notepad screen, press and HOLD the three dots at the top '
-          'right. Then enter your PIN.',
-    ),
-    (
-      Icons.add_photo_alternate_outlined,
-      'Add photos and videos',
-      'Tap Add in the gallery. The app keeps a copy. The original stays in '
-          'your phone gallery until you delete it there.',
-    ),
-    (
-      Icons.warning_amber_rounded,
-      'Remember this',
-      'A forgotten PIN cannot be recovered. Uninstalling the app or clearing '
-          'its data deletes everything saved inside it.',
-    ),
-  ];
-
-  final _controller = PageController();
-  int _page = 0;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  Future<void> _finish() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('guide_seen', true);
-    if (!mounted) return;
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const StartScreen()),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final last = _page == _pages.length - 1;
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: PageView.builder(
-                controller: _controller,
-                onPageChanged: (i) => setState(() => _page = i),
-                itemCount: _pages.length,
-                itemBuilder: (_, i) {
-                  final (icon, title, body) = _pages[i];
-                  return Center(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.all(32),
-                      child: Column(
-                        children: [
-                          Icon(icon, size: 96, color: theme.colorScheme.primary),
-                          const SizedBox(height: 32),
-                          Text(
-                            title,
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.headlineSmall,
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            body,
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.bodyLarge,
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-            Text('${_page + 1} / ${_pages.length}'),
-            Padding(
-              padding: const EdgeInsets.all(24),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: last
-                      ? _finish
-                      : () => _controller.nextPage(
-                            duration: const Duration(milliseconds: 250),
-                            curve: Curves.easeOut,
-                          ),
-                  child: Text(last ? 'Get started' : 'Next'),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 // ---------------- PIN storage ----------------
@@ -511,6 +394,11 @@ class _PinScreenState extends State<PinScreen> {
                 Icon(Icons.lock_outline, size: 48, color: colors.primary),
                 const SizedBox(height: 16),
                 Text(_title, style: Theme.of(context).textTheme.headlineSmall),
+                if (_stage == PinStage.create)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 8),
+                    child: Text('A forgotten PIN cannot be recovered.'),
+                  ),
                 const SizedBox(height: 16),
                 if (_checkingOld && !_oldIsNumeric)
                   _textEntry()
@@ -542,8 +430,12 @@ class _PinScreenState extends State<PinScreen> {
   }
 }
 
-// ---------------- Notepad (long press the three dots for the gallery) ----
-final _noteTheme = ThemeData(useMaterial3: true, colorSchemeSeed: Colors.amber);
+// ---------------- Notepad (hidden button for the gallery) ----
+final _noteTheme = ThemeData(
+  useMaterial3: true,
+  brightness: Brightness.dark,
+  colorSchemeSeed: Colors.amber,
+);
 
 class NotepadScreen extends StatefulWidget {
   const NotepadScreen({super.key});
@@ -555,6 +447,9 @@ class NotepadScreen extends StatefulWidget {
 class _NotepadScreenState extends State<NotepadScreen> {
   List<String> _notes = [];
 
+  /// Popup guide: 0 = add button, 1 = hidden button, null = finished.
+  int? _tip;
+
   @override
   void initState() {
     super.initState();
@@ -564,7 +459,20 @@ class _NotepadScreenState extends State<NotepadScreen> {
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
-    setState(() => _notes = prefs.getStringList('notes') ?? []);
+    setState(() {
+      _notes = prefs.getStringList('notes') ?? [];
+      if (!(prefs.getBool('tour_seen') ?? false)) _tip = 0;
+    });
+  }
+
+  Future<void> _nextTip() async {
+    if (_tip == 0) {
+      setState(() => _tip = 1);
+      return;
+    }
+    setState(() => _tip = null);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('tour_seen', true);
   }
 
   Future<void> _save() async {
@@ -597,20 +505,26 @@ class _NotepadScreenState extends State<NotepadScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Theme(
+    final screen = Theme(
       data: _noteTheme,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Notepad'),
           actions: [
-            // Looks like an ordinary menu icon; only a long press works.
-            InkResponse(
-              onTap: () {},
-              onLongPress: _openGallery,
-              child: const Padding(
-                padding: EdgeInsets.all(12),
-                child: Icon(Icons.more_vert),
-              ),
+            // Invisible button: hold for 2 seconds.
+            RawGestureDetector(
+              behavior: HitTestBehavior.opaque,
+              gestures: {
+                LongPressGestureRecognizer:
+                    GestureRecognizerFactoryWithHandlers<
+                        LongPressGestureRecognizer>(
+                  () => LongPressGestureRecognizer(
+                    duration: const Duration(seconds: 2),
+                  ),
+                  (recognizer) => recognizer.onLongPress = _openGallery,
+                ),
+              },
+              child: const SizedBox(width: 56, height: 56),
             ),
           ],
         ),
@@ -654,6 +568,89 @@ class _NotepadScreenState extends State<NotepadScreen> {
           onPressed: _edit,
           child: const Icon(Icons.add),
         ),
+      ),
+    );
+    return Stack(
+      children: [
+        screen,
+        if (_tip != null) CoachMark(step: _tip!, onNext: _nextTip),
+      ],
+    );
+  }
+}
+
+/// Dims the screen, rings one button and explains it in a popup.
+class CoachMark extends StatelessWidget {
+  final int step;
+  final VoidCallback onNext;
+  const CoachMark({super.key, required this.step, required this.onNext});
+
+  @override
+  Widget build(BuildContext context) {
+    final inset = MediaQuery.paddingOf(context);
+    final add = step == 0;
+    final ring = Container(
+      width: 56,
+      height: 56,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(color: Colors.amber, width: 3),
+      ),
+      child: Icon(add ? Icons.add : Icons.touch_app, color: Colors.amber),
+    );
+    return Material(
+      color: Colors.black87,
+      child: Stack(
+        children: [
+          Positioned(
+            right: add ? 16 : 0,
+            top: add ? null : inset.top,
+            bottom: add ? 16 + inset.bottom : null,
+            child: ring,
+          ),
+          Positioned(
+            left: 24,
+            right: 24,
+            top: add ? null : inset.top + 72,
+            bottom: add ? 88 + inset.bottom : null,
+            child: Card(
+              color: const Color(0xFF242632),
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      add ? 'Add a note' : 'Hidden button',
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      add
+                          ? 'Tap + to write a new note.'
+                          : 'Press and HOLD this corner for 2 to 3 seconds '
+                              'to open your gallery. The button is invisible.',
+                      style: const TextStyle(color: Colors.white70),
+                    ),
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: FilledButton(
+                        onPressed: onNext,
+                        child: Text(add ? 'Next' : 'Got it'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
