@@ -92,18 +92,138 @@ class StartScreen extends StatefulWidget {
 }
 
 class _StartScreenState extends State<StartScreen> {
-  late final Future<bool> _hasPin = PinStore.migrate().then(
-    (_) => PinStore.exists(),
-  );
+  late final Future<Widget> _first = _pick();
+
+  Future<Widget> _pick() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!(prefs.getBool('guide_seen') ?? false)) return const GuideScreen();
+    await PinStore.migrate();
+    return await PinStore.exists()
+        ? const NotepadScreen()
+        : const PinScreen();
+  }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<bool>(
-        future: _hasPin,
-        builder: (_, snap) {
-          if (!snap.hasData) return const Scaffold();
-          return snap.data! ? const NotepadScreen() : const PinScreen();
-        },
+  Widget build(BuildContext context) => FutureBuilder<Widget>(
+        future: _first,
+        builder: (_, snap) => snap.data ?? const Scaffold(),
       );
+}
+
+// ---------------- First-run guide (shown only once) -----------------
+class GuideScreen extends StatefulWidget {
+  const GuideScreen({super.key});
+
+  @override
+  State<GuideScreen> createState() => _GuideScreenState();
+}
+
+class _GuideScreenState extends State<GuideScreen> {
+  static const _pages = [
+    (
+      Icons.note_alt_outlined,
+      'A notepad with a private gallery',
+      'The app opens as a normal notepad. You can write and save notes.',
+    ),
+    (
+      Icons.more_vert,
+      'Open the gallery',
+      'On the Notepad screen, press and HOLD the three dots at the top '
+          'right. Then enter your PIN.',
+    ),
+    (
+      Icons.add_photo_alternate_outlined,
+      'Add photos and videos',
+      'Tap Add in the gallery. The app keeps a copy. The original stays in '
+          'your phone gallery until you delete it there.',
+    ),
+    (
+      Icons.warning_amber_rounded,
+      'Remember this',
+      'A forgotten PIN cannot be recovered. Uninstalling the app or clearing '
+          'its data deletes everything saved inside it.',
+    ),
+  ];
+
+  final _controller = PageController();
+  int _page = 0;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _finish() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('guide_seen', true);
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const StartScreen()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final last = _page == _pages.length - 1;
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: PageView.builder(
+                controller: _controller,
+                onPageChanged: (i) => setState(() => _page = i),
+                itemCount: _pages.length,
+                itemBuilder: (_, i) {
+                  final (icon, title, body) = _pages[i];
+                  return Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(32),
+                      child: Column(
+                        children: [
+                          Icon(icon, size: 96, color: theme.colorScheme.primary),
+                          const SizedBox(height: 32),
+                          Text(
+                            title,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.headlineSmall,
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            body,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyLarge,
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            Text('${_page + 1} / ${_pages.length}'),
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: last
+                      ? _finish
+                      : () => _controller.nextPage(
+                            duration: const Duration(milliseconds: 250),
+                            curve: Curves.easeOut,
+                          ),
+                  child: Text(last ? 'Get started' : 'Next'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 // ---------------- PIN storage ----------------
