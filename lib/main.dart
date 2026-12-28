@@ -1,239 +1,485 @@
-// ignore_for_file: use_build_context_synchronously, use_key_in_widget_constructors, library_private_types_in_public_api, deprecated_member_use, depend_on_referenced_packages, use_super_parameters
-
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:video_thumbnail/video_thumbnail.dart';
-import 'package:path/path.dart' as path;
-import 'package:path_provider/path_provider.dart';
-import 'package:file/local.dart';
-import 'package:file_picker/file_picker.dart';
+import 'dart:math';
+import 'dart:typed_data';
 
-// media_kit imports
+import 'package:crypto/crypto.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_thumbnail/video_thumbnail.dart';
 
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  try {
-    MediaKit.ensureInitialized();
-  } catch (e) {
-    debugPrint('MediaKit.ensureInitialized error: $e');
-  }
-  runApp(MyApp());
+const kBackground = Color(0xFF0F1117);
+const kAccent = Color(0xFF6C63FF);
+
+final navigatorKey = GlobalKey<NavigatorState>();
+
+/// True after the correct PIN, until the app goes to the background.
+bool gUnlocked = false;
+
+/// The system file picker sends the app to the background; do not lock then.
+bool gPickerOpen = false;
+
+void main() {
+  // Nothing slow may run before runApp, otherwise the screen stays blank.
+  runApp(const GalleryApp());
 }
 
-class MyApp extends StatelessWidget {
+class GalleryApp extends StatefulWidget {
+  const GalleryApp({super.key});
+
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Private Video & Photo Gallery',
-      theme: ThemeData(primarySwatch: Colors.blue),
-      debugShowCheckedModeBanner: false,
-      home: FutureBuilder<bool>(
-        future: _checkPasswordSet(),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.done) {
-            if (snapshot.data == true) {
-              return LoginScreen();
-            } else {
-              return SetPasswordScreen();
-            }
-          }
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
-          );
-        },
-      ),
-    );
-  }
-
-  static Future<bool> _checkPasswordSet() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.containsKey('password');
-  }
+  State<GalleryApp> createState() => _GalleryAppState();
 }
 
-// ---------------- Set Password Screen ----------------
-class SetPasswordScreen extends StatefulWidget {
+class _GalleryAppState extends State<GalleryApp> with WidgetsBindingObserver {
   @override
-  _SetPasswordScreenState createState() => _SetPasswordScreenState();
-}
-
-class _SetPasswordScreenState extends State<SetPasswordScreen> {
-  final TextEditingController _passwordController = TextEditingController();
-  final TextEditingController _confirmController = TextEditingController();
-
-  Future<void> _setPassword() async {
-    if (_passwordController.text.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Please enter a password')));
-      return;
-    }
-    if (_passwordController.text != _confirmController.text) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Passwords do not match')));
-      return;
-    }
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('password', _passwordController.text);
-
-    Navigator.of(
-      context,
-    ).pushReplacement(MaterialPageRoute(builder: (context) => LoginScreen()));
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Set Password')),
-      body: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            TextField(
-              keyboardType: TextInputType.number,
-              controller: _passwordController,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Enter Password',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              keyboardType: TextInputType.number,
-              controller: _confirmController,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Confirm Password',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 20),
-            ElevatedButton(
-              onPressed: _setPassword,
-              child: const Text('Set Password'),
-            ),
-          ],
-        ),
-      ),
-    );
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
-}
 
-// ---------------- Login Screen ----------------
-class LoginScreen extends StatefulWidget {
   @override
-  _LoginScreenState createState() => _LoginScreenState();
-}
-
-class _LoginScreenState extends State<LoginScreen> {
-  final TextEditingController _passwordController = TextEditingController();
-
-  Future<void> _login() async {
-    final prefs = await SharedPreferences.getInstance();
-    final savedPassword = prefs.getString('password') ?? '';
-
-    if (_passwordController.text == savedPassword) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (context) => const SecretDummyScreen()),
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused && gUnlocked && !gPickerOpen) {
+      gUnlocked = false;
+      navigatorKey.currentState?.pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const PinScreen()),
+        (_) => false,
       );
-    } else {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Incorrect password')));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Login')),
-      body: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            TextField(
-              keyboardType: TextInputType.number,
-              controller: _passwordController,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Password',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 20),
-            ElevatedButton(onPressed: _login, child: const Text('Login')),
-          ],
+    final scheme = ColorScheme.fromSeed(
+      seedColor: kAccent,
+      brightness: Brightness.dark,
+    ).copyWith(surface: kBackground);
+    return MaterialApp(
+      title: 'Notes',
+      debugShowCheckedModeBanner: false,
+      navigatorKey: navigatorKey,
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: scheme,
+        scaffoldBackgroundColor: kBackground,
+        appBarTheme: const AppBarTheme(backgroundColor: kBackground),
+        snackBarTheme: const SnackBarThemeData(
+          behavior: SnackBarBehavior.floating,
         ),
       ),
+      home: const PinScreen(),
     );
   }
 }
 
-// ---------------- Secret Dummy Screen ----------------
-class SecretDummyScreen extends StatelessWidget {
-  const SecretDummyScreen({super.key});
+// ---------------- PIN storage ----------------
+class PinStore {
+  static const _hash = 'pin_hash';
+  static const _salt = 'pin_salt';
+  static const _numeric = 'pin_numeric';
+  static const _legacy = 'password';
 
-  void _openRealHome(BuildContext context) {
-    Navigator.of(
-      context,
-    ).pushReplacement(MaterialPageRoute(builder: (_) => HomeWithTabs()));
+  static String _digest(String pin, String salt) =>
+      sha256.convert(utf8.encode('$salt:$pin')).toString();
+
+  static Future<void> save(String pin) async {
+    final prefs = await SharedPreferences.getInstance();
+    final random = Random.secure();
+    final salt = base64Encode(List.generate(16, (_) => random.nextInt(256)));
+    await prefs.setString(_salt, salt);
+    await prefs.setString(_hash, _digest(pin, salt));
+    await prefs.setBool(_numeric, RegExp(r'^\d+$').hasMatch(pin));
+    await prefs.remove(_legacy);
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: GestureDetector(
-        onLongPress: () => _openRealHome(context),
-        child: const Center(
-          child: Text(
-            "Nothing here",
-            style: TextStyle(fontSize: 24, color: Colors.grey),
-          ),
-        ),
-      ),
-    );
+  /// Moves a password saved in plain text by the old version to a hash.
+  static Future<void> migrate() async {
+    final prefs = await SharedPreferences.getInstance();
+    final old = prefs.getString(_legacy);
+    if (old != null) await save(old);
+  }
+
+  static Future<bool> exists() async =>
+      (await SharedPreferences.getInstance()).containsKey(_hash);
+
+  static Future<bool> isNumeric() async =>
+      (await SharedPreferences.getInstance()).getBool(_numeric) ?? true;
+
+  /// Seconds left before another attempt is allowed.
+  static Future<int> waitSeconds() async {
+    final prefs = await SharedPreferences.getInstance();
+    final ms = (prefs.getInt('lock_until') ?? 0) -
+        DateTime.now().millisecondsSinceEpoch;
+    return ms > 0 ? (ms / 1000).ceil() : 0;
+  }
+
+  static Future<bool> verify(String pin) async {
+    final prefs = await SharedPreferences.getInstance();
+    final ok = _digest(pin, prefs.getString(_salt) ?? '') ==
+        prefs.getString(_hash);
+    if (ok) {
+      await prefs.remove('fails');
+    } else {
+      final fails = (prefs.getInt('fails') ?? 0) + 1;
+      await prefs.setInt('fails', fails);
+      if (fails % 5 == 0) {
+        await prefs.setInt(
+          'lock_until',
+          DateTime.now().millisecondsSinceEpoch + 30000,
+        );
+      }
+    }
+    return ok;
   }
 }
 
-// ---------------- Home with Bottom Tabs ----------------
-class HomeWithTabs extends StatefulWidget {
+// ---------------- PIN screen: unlock, create and change ----------------
+enum PinStage { loading, unlock, current, create, confirm }
+
+class PinScreen extends StatefulWidget {
+  final bool changing;
+  const PinScreen({super.key, this.changing = false});
+
   @override
-  _HomeWithTabsState createState() => _HomeWithTabsState();
+  State<PinScreen> createState() => _PinScreenState();
 }
 
-class _HomeWithTabsState extends State<HomeWithTabs> {
-  int _selectedIndex = 0;
-  final pages = [VideoGalleryPage(), PhotoGalleryPage()];
+class _PinScreenState extends State<PinScreen> {
+  final _text = TextEditingController();
+  PinStage _stage = PinStage.loading;
+  String _entry = '';
+  String _first = '';
+  String? _error;
+  bool _busy = false;
+  bool _oldIsNumeric = true;
 
-  void _onItemTapped(int idx) {
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    await PinStore.migrate();
+    final exists = await PinStore.exists();
+    final numeric = await PinStore.isNumeric();
+    if (!mounted) return;
     setState(() {
-      _selectedIndex = idx;
+      _oldIsNumeric = numeric;
+      _stage = !exists
+          ? PinStage.create
+          : widget.changing
+              ? PinStage.current
+              : PinStage.unlock;
     });
   }
 
+  bool get _checkingOld =>
+      _stage == PinStage.unlock || _stage == PinStage.current;
+
+  void _reset(PinStage stage, [String? error]) {
+    _text.clear();
+    setState(() {
+      _stage = stage;
+      _entry = '';
+      _error = error;
+    });
+  }
+
+  Future<void> _submit() async {
+    if (_busy || _entry.isEmpty) return;
+    _busy = true;
+    try {
+      await _handle(_entry);
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<void> _handle(String pin) async {
+    if (_checkingOld) {
+      var wait = await PinStore.waitSeconds();
+      if (wait > 0) {
+        if (mounted) _reset(_stage, 'Too many attempts. Wait $wait seconds.');
+        return;
+      }
+      final ok = await PinStore.verify(pin);
+      if (!mounted) return;
+      if (!ok) {
+        wait = await PinStore.waitSeconds();
+        if (!mounted) return;
+        HapticFeedback.heavyImpact();
+        _reset(
+          _stage,
+          wait > 0
+              ? 'Too many attempts. Wait $wait seconds.'
+              : 'Incorrect PIN',
+        );
+      } else if (_stage == PinStage.current) {
+        _reset(PinStage.create);
+      } else {
+        _open();
+      }
+    } else if (_stage == PinStage.create) {
+      if (pin.length < 4) {
+        _reset(PinStage.create, 'Use at least 4 digits');
+        return;
+      }
+      _first = pin;
+      _reset(PinStage.confirm);
+    } else if (_stage == PinStage.confirm) {
+      if (pin != _first) {
+        _reset(PinStage.create, 'PINs did not match. Try again.');
+        return;
+      }
+      await PinStore.save(pin);
+      if (!mounted) return;
+      if (widget.changing) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('PIN changed')));
+        Navigator.pop(context);
+      } else {
+        _open();
+      }
+    }
+  }
+
+  void _open() {
+    gUnlocked = true;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const DecoyScreen()),
+    );
+  }
+
+  void _press(String digit) {
+    if (_entry.length >= 12) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _entry += digit;
+      _error = null;
+    });
+  }
+
+  String get _title {
+    switch (_stage) {
+      case PinStage.current:
+        return 'Enter current PIN';
+      case PinStage.create:
+        return 'Create a PIN';
+      case PinStage.confirm:
+        return 'Confirm your PIN';
+      default:
+        return 'Enter PIN';
+    }
+  }
+
+  Widget _key(Widget child, VoidCallback onTap) => Padding(
+        padding: const EdgeInsets.all(8),
+        child: SizedBox(
+          width: 72,
+          height: 72,
+          child: FilledButton.tonal(
+            style: FilledButton.styleFrom(
+              shape: const CircleBorder(),
+              padding: EdgeInsets.zero,
+            ),
+            onPressed: onTap,
+            child: child,
+          ),
+        ),
+      );
+
+  Widget _digit(String d) =>
+      _key(Text(d, style: const TextStyle(fontSize: 26)), () => _press(d));
+
+  Widget _keypad() => Column(
+        children: [
+          for (final row in const [
+            ['1', '2', '3'],
+            ['4', '5', '6'],
+            ['7', '8', '9'],
+          ])
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [for (final d in row) _digit(d)],
+            ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _key(const Icon(Icons.backspace_outlined), () {
+                if (_entry.isNotEmpty) {
+                  setState(
+                    () => _entry = _entry.substring(0, _entry.length - 1),
+                  );
+                }
+              }),
+              _digit('0'),
+              _key(const Icon(Icons.check), _submit),
+            ],
+          ),
+        ],
+      );
+
+  /// For old passwords that contain something other than digits.
+  Widget _textEntry() => SizedBox(
+        width: 260,
+        child: TextField(
+          controller: _text,
+          obscureText: true,
+          autofocus: true,
+          onChanged: (value) => _entry = value,
+          onSubmitted: (_) => _submit(),
+          decoration: InputDecoration(
+            border: const OutlineInputBorder(),
+            suffixIcon: IconButton(
+              icon: const Icon(Icons.arrow_forward),
+              onPressed: _submit,
+            ),
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    if (_stage == PinStage.loading) return const Scaffold();
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: widget.changing ? AppBar() : null,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            child: Column(
+              children: [
+                Icon(Icons.lock_outline, size: 48, color: colors.primary),
+                const SizedBox(height: 16),
+                Text(_title, style: Theme.of(context).textTheme.headlineSmall),
+                const SizedBox(height: 16),
+                if (_checkingOld && !_oldIsNumeric)
+                  _textEntry()
+                else
+                  Text(
+                    '●' * _entry.length,
+                    style: TextStyle(
+                      fontSize: 20,
+                      letterSpacing: 8,
+                      color: colors.primary,
+                    ),
+                  ),
+                SizedBox(
+                  height: 40,
+                  child: Center(
+                    child: Text(
+                      _error ?? '',
+                      style: TextStyle(color: colors.error),
+                    ),
+                  ),
+                ),
+                if (!(_checkingOld && !_oldIsNumeric)) _keypad(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------- Decoy screen (long press to open the gallery) ----------
+class DecoyScreen extends StatelessWidget {
+  const DecoyScreen({super.key});
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: pages[_selectedIndex],
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _selectedIndex,
-        onTap: _onItemTapped,
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.video_library),
+      appBar: AppBar(title: const Text('Notes')),
+      body: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPress: () {
+          HapticFeedback.mediumImpact();
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute(builder: (_) => const HomeScreen()),
+          );
+        },
+        child: const Center(
+          child: EmptyState(icon: Icons.note_outlined, text: 'No notes yet'),
+        ),
+      ),
+    );
+  }
+}
+
+class EmptyState extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  const EmptyState({super.key, required this.icon, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 64, color: color),
+        const SizedBox(height: 12),
+        Text(text, style: TextStyle(color: color, fontSize: 16)),
+      ],
+    );
+  }
+}
+
+// ---------------- Home ----------------
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  int _index = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: IndexedStack(
+        index: _index,
+        children: const [
+          GalleryPage(isVideo: true),
+          GalleryPage(isVideo: false),
+        ],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _index,
+        onDestinationSelected: (i) => setState(() => _index = i),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.video_library_outlined),
+            selectedIcon: Icon(Icons.video_library),
             label: 'Videos',
           ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.photo_library),
+          NavigationDestination(
+            icon: Icon(Icons.photo_library_outlined),
+            selectedIcon: Icon(Icons.photo_library),
             label: 'Photos',
           ),
         ],
@@ -242,422 +488,340 @@ class _HomeWithTabsState extends State<HomeWithTabs> {
   }
 }
 
-// ---------------- Shared models ----------------
-class MediaItem {
-  final String id;
-  final String path;
-  final DateTime modified;
-  MediaItem({required this.id, required this.path, required this.modified});
-}
+// ---------------- Gallery (used for both videos and photos) ------------
+class GalleryPage extends StatefulWidget {
+  final bool isVideo;
+  const GalleryPage({super.key, required this.isVideo});
 
-// ---------------- Video Gallery Page ----------------
-class VideoGalleryPage extends StatefulWidget {
   @override
-  _VideoGalleryPageState createState() => _VideoGalleryPageState();
+  State<GalleryPage> createState() => _GalleryPageState();
 }
 
-class _VideoGalleryPageState extends State<VideoGalleryPage> {
-  List<MediaItem> videoItems = [];
-  Set<String> selectedIds = {};
-  bool selectionMode = false;
-  final LocalFileSystem localFileSystem = LocalFileSystem();
+class _GalleryPageState extends State<GalleryPage> {
+  static const _videoTypes = {
+    '.mp4', '.mov', '.avi', '.mkv', '.webm', '.3gp', '.m4v', //
+  };
+  static const _photoTypes = {
+    '.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', //
+  };
+
+  List<File> _files = [];
+  final Set<String> _selected = {};
+  final Map<String, Future<Uint8List?>> _thumbs = {};
+  bool _loading = true;
+  String? _progress;
+
+  String get _noun => widget.isVideo ? 'video' : 'photo';
 
   @override
   void initState() {
     super.initState();
-    _loadVideos();
+    _load();
   }
 
-  Future<Directory> _videosDir() async {
-    final appDir = await getApplicationDocumentsDirectory();
-    final dir = localFileSystem.directory('${appDir.path}/videos');
-    return Directory(dir.path);
+  Future<Directory> _dir() async {
+    final root = await getApplicationDocumentsDirectory();
+    // Same folders as the old version, so existing files stay visible.
+    return Directory('${root.path}/${_noun}s').create(recursive: true);
   }
 
-  Future<void> _loadVideos() async {
-    final dir = await _videosDir();
-    if (await dir.exists()) {
-      final entries = dir.listSync();
-      final List<MediaItem> items = [];
-      for (final entry in entries) {
-        final pth = entry.path.toLowerCase();
-        if (pth.endsWith('.mp4') ||
-            pth.endsWith('.mov') ||
-            pth.endsWith('.avi')) {
-          try {
-            final f = File(entry.path);
-            final modified = await f.lastModified();
-            final id = '${f.path}_${modified.millisecondsSinceEpoch}';
-            items.add(MediaItem(id: id, path: f.path, modified: modified));
-          } catch (_) {}
-        }
-      }
-      items.sort((a, b) => b.modified.compareTo(a.modified));
-      setState(() {
-        videoItems = items;
-      });
-    } else {
-      setState(() => videoItems = []);
-    }
+  Future<void> _load() async {
+    final types = widget.isVideo ? _videoTypes : _photoTypes;
+    final dir = await _dir();
+    final files = await dir
+        .list()
+        .where((e) =>
+            e is File && types.contains(p.extension(e.path).toLowerCase()))
+        .cast<File>()
+        .toList();
+    final dates = {for (final f in files) f.path: f.lastModifiedSync()};
+    files.sort((a, b) => dates[b.path]!.compareTo(dates[a.path]!));
+    if (!mounted) return;
+    setState(() {
+      _files = files;
+      _loading = false;
+    });
   }
 
-  Future<void> _pickVideos() async {
+  Future<void> _import() async {
+    FilePickerResult? result;
+    gPickerOpen = true;
     try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.video,
+      result = await FilePicker.platform.pickFiles(
+        type: widget.isVideo ? FileType.video : FileType.image,
         allowMultiple: true,
+        // Keep the original quality.
+        allowCompression: false,
+        compressionQuality: 0,
       );
-      if (result != null && result.files.isNotEmpty) {
-        final dir = await _videosDir();
-        if (!await dir.exists()) await dir.create(recursive: true);
+    } catch (e) {
+      _message('Could not open the picker: $e');
+    } finally {
+      gPickerOpen = false;
+    }
+    if (result == null) return;
 
-        for (var f in result.files) {
-          if (f.path == null) continue;
-          try {
-            final original = File(f.path!);
-            final fileName =
-                '${DateTime.now().millisecondsSinceEpoch}_${path.basename(original.path)}';
-            final newPath = '${dir.path}/$fileName';
-            await original.copy(newPath);
-          } catch (e) {
-            debugPrint("Video copy error: $e");
-          }
-        }
-        await _loadVideos();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${result.files.length} videos added')),
-        );
+    final dir = await _dir();
+    var added = 0;
+    for (var i = 0; i < result.files.length; i++) {
+      final picked = result.files[i];
+      if (picked.path == null) continue;
+      if (mounted) {
+        setState(() => _progress = 'Adding ${i + 1} of ${result!.files.length}');
       }
-    } catch (e) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Error picking video: $e')));
-    }
-  }
-
-  Future<String?> _generateVideoThumbnailPath(String videoPath) async {
-    try {
-      final tempDir = await getTemporaryDirectory();
-      return await VideoThumbnail.thumbnailFile(
-        video: videoPath,
-        thumbnailPath: tempDir.path,
-        imageFormat: ImageFormat.PNG,
-        maxWidth: 300,
-        quality: 75,
-      );
-    } catch (e) {
-      debugPrint('Thumbnail error: $e');
-      return null;
-    }
-  }
-
-  Future<void> _deleteSelected() async {
-    final itemsToDelete = videoItems
-        .where((it) => selectedIds.contains(it.id))
-        .toList();
-    for (final it in itemsToDelete) {
+      final name = '${DateTime.now().microsecondsSinceEpoch}_${picked.name}';
+      final partial = File('${dir.path}/$name.part');
       try {
-        final file = File(it.path);
-        if (await file.exists()) await file.delete();
+        await File(picked.path!).copy(partial.path);
+        await partial.rename('${dir.path}/$name');
+        added++;
       } catch (e) {
-        debugPrint("Delete error: $e");
+        debugPrint('Import error: $e');
+        if (await partial.exists()) await partial.delete();
       }
     }
-    await _loadVideos();
-    setState(() {
-      selectedIds.clear();
-      selectionMode = false;
-    });
+    // Remove the picker's temporary copies from the cache.
+    await FilePicker.platform.clearTemporaryFiles();
+    if (!mounted) return;
+    setState(() => _progress = null);
+    await _load();
+    final failed = result.files.length - added;
+    _message(failed == 0
+        ? '$added added. The originals are still in your phone gallery.'
+        : '$added added, $failed failed. Check free storage.');
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          selectionMode ? '${selectedIds.length} selected' : 'My Videos',
-        ),
+  void _message(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _delete() async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete ${_selected.length} $_noun(s)?'),
+        content: const Text('This cannot be undone.'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.lock_reset),
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => ChangePasswordScreen()),
-              );
-            },
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
           ),
-
-          if (selectionMode)
-            IconButton(
-              icon: const Icon(Icons.delete),
-              onPressed: _deleteSelected,
-            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
         ],
       ),
-      body: videoItems.isEmpty
-          ? const Center(child: Text("No videos yet"))
-          : Padding(
-              padding: const EdgeInsets.all(8.0),
-              child: GridView.builder(
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 3,
-                  crossAxisSpacing: 6,
-                  mainAxisSpacing: 6,
-                ),
-                itemCount: videoItems.length,
-                itemBuilder: (context, index) {
-                  final item = videoItems[index];
-                  return FutureBuilder<String?>(
-                    future: _generateVideoThumbnailPath(item.path),
-                    builder: (context, snapshot) {
-                      final thumb = snapshot.data;
-                      return GestureDetector(
-                        onTap: () {
-                          if (selectionMode) {
-                            setState(() {
-                              if (selectedIds.contains(item.id)) {
-                                selectedIds.remove(item.id);
-                                if (selectedIds.isEmpty) selectionMode = false;
-                              } else {
-                                selectedIds.add(item.id);
-                              }
-                            });
-                          } else {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => VideoSwiperScreen(
-                                  videos: videoItems,
-                                  initialIndex: index,
-                                ),
-                              ),
-                            );
-                          }
-                        },
-                        onLongPress: () => setState(() {
-                          selectionMode = true;
-                          selectedIds.add(item.id);
-                        }),
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            thumb != null
-                                ? Image.file(File(thumb), fit: BoxFit.cover)
-                                : const Center(
-                                    child: CircularProgressIndicator(),
-                                  ),
-                            if (selectedIds.contains(item.id))
-                              Container(
-                                color: Colors.black54,
-                                child: const Icon(
-                                  Icons.check,
-                                  color: Colors.white,
-                                ),
-                              ),
-                          ],
-                        ),
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _pickVideos,
-        child: const Icon(Icons.add),
+    );
+    if (yes != true || !mounted) return;
+    for (final path in _selected) {
+      try {
+        await File(path).delete();
+        _thumbs.remove(path);
+      } catch (e) {
+        debugPrint('Delete error: $e');
+      }
+    }
+    _selected.clear();
+    await _load();
+  }
+
+  void _toggle(String path) => setState(() {
+        if (!_selected.remove(path)) _selected.add(path);
+      });
+
+  void _view(int index) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ViewerScreen(
+          files: List.of(_files),
+          initialIndex: index,
+          isVideo: widget.isVideo,
+        ),
       ),
     );
   }
-}
 
-// ---------------- Photo Gallery Page ----------------
-class PhotoGalleryPage extends StatefulWidget {
-  @override
-  _PhotoGalleryPageState createState() => _PhotoGalleryPageState();
-}
+  Widget _tile(int index) {
+    final file = _files[index];
+    final selected = _selected.contains(file.path);
+    const broken = Center(child: Icon(Icons.broken_image_outlined));
 
-class _PhotoGalleryPageState extends State<PhotoGalleryPage> {
-  List<MediaItem> photoItems = [];
-  Set<String> selectedIds = {};
-  bool selectionMode = false;
+    final Widget image = widget.isVideo
+        ? FutureBuilder<Uint8List?>(
+            future: _thumbs.putIfAbsent(
+              file.path,
+              () => VideoThumbnail.thumbnailData(
+                video: file.path,
+                imageFormat: ImageFormat.JPEG,
+                maxWidth: 300,
+                quality: 75,
+              ),
+            ),
+            builder: (_, snap) {
+              if (snap.data != null) {
+                return Image.memory(snap.data!, fit: BoxFit.cover);
+              }
+              if (snap.connectionState == ConnectionState.done) return broken;
+              return const Center(child: CircularProgressIndicator());
+            },
+          )
+        : Image.file(
+            file,
+            fit: BoxFit.cover,
+            cacheWidth: 400,
+            errorBuilder: (_, __, ___) => broken,
+          );
 
-  @override
-  void initState() {
-    super.initState();
-    _loadPhotos();
-  }
-
-  Future<Directory> _photosDir() async {
-    final appDir = await getApplicationDocumentsDirectory();
-    return Directory('${appDir.path}/photos');
-  }
-
-  Future<void> _loadPhotos() async {
-    final dir = await _photosDir();
-    if (await dir.exists()) {
-      final List<MediaItem> items = [];
-      for (final entry in dir.listSync()) {
-        final lower = entry.path.toLowerCase();
-        if (lower.endsWith('.png') ||
-            lower.endsWith('.jpg') ||
-            lower.endsWith('.jpeg') ||
-            lower.endsWith('.webp')) {
-          try {
-            final f = File(entry.path);
-            final modified = await f.lastModified();
-            final id = '${f.path}_${modified.millisecondsSinceEpoch}';
-            items.add(MediaItem(id: id, path: f.path, modified: modified));
-          } catch (_) {}
-        }
-      }
-      items.sort((a, b) => b.modified.compareTo(a.modified));
-      setState(() => photoItems = items);
-    } else {
-      setState(() => photoItems = []);
-    }
-  }
-
-  Future<void> _pickPhoto() async {
-    try {
-      final picker = ImagePicker();
-      final pickedFile = await picker.pickImage(source: ImageSource.gallery);
-      if (pickedFile != null) {
-        final dir = await _photosDir();
-        if (!await dir.exists()) await dir.create(recursive: true);
-
-        final fileName =
-            '${DateTime.now().millisecondsSinceEpoch}_${path.basename(pickedFile.path)}';
-        final newPath = '${dir.path}/$fileName';
-
-        await File(pickedFile.path).copy(newPath);
-
-        await _loadPhotos();
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Photo added')));
-      }
-    } catch (e) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Error picking photo: $e')));
-    }
-  }
-
-  Future<void> _deleteSelectedPhotos() async {
-    final itemsToDelete = photoItems
-        .where((it) => selectedIds.contains(it.id))
-        .toList();
-    for (final it in itemsToDelete) {
-      try {
-        final file = File(it.path);
-        if (await file.exists()) await file.delete();
-      } catch (e) {
-        debugPrint("Delete photo error: $e");
-      }
-    }
-    await _loadPhotos();
-    setState(() {
-      selectedIds.clear();
-      selectionMode = false;
-    });
+    return GestureDetector(
+      key: ValueKey(file.path),
+      onTap: () => _selected.isEmpty ? _view(index) : _toggle(file.path),
+      onLongPress: () => _toggle(file.path),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: ColoredBox(
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              image,
+              if (widget.isVideo)
+                const Center(
+                  child: Icon(Icons.play_circle_fill, color: Colors.white70),
+                ),
+              if (selected)
+                const ColoredBox(
+                  color: Colors.black54,
+                  child: Icon(Icons.check_circle, color: Colors.white),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final selecting = _selected.isNotEmpty;
     return Scaffold(
       appBar: AppBar(
+        leading: selecting
+            ? IconButton(
+                icon: const Icon(Icons.close),
+                onPressed: () => setState(_selected.clear),
+              )
+            : null,
         title: Text(
-          selectionMode ? '${selectedIds.length} selected' : 'My Photos',
+          selecting
+              ? '${_selected.length} selected'
+              : widget.isVideo
+                  ? 'My Videos (${_files.length})'
+                  : 'My Photos (${_files.length})',
         ),
-        actions: [
-          if (selectionMode)
-            IconButton(
-              icon: const Icon(Icons.delete),
-              onPressed: _deleteSelectedPhotos,
+        actions: selecting
+            ? [
+                IconButton(
+                  tooltip: 'Select all',
+                  icon: const Icon(Icons.select_all),
+                  onPressed: () => setState(
+                    () => _selected.addAll(_files.map((f) => f.path)),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Delete',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: _delete,
+                ),
+              ]
+            : [
+                IconButton(
+                  tooltip: 'Change PIN',
+                  icon: const Icon(Icons.lock_reset),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const PinScreen(changing: true),
+                    ),
+                  ),
+                ),
+              ],
+      ),
+      body: Column(
+        children: [
+          if (_progress != null) ...[
+            const LinearProgressIndicator(),
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: Text(_progress!),
             ),
+          ],
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _files.isEmpty
+                    ? Center(
+                        child: EmptyState(
+                          icon: widget.isVideo
+                              ? Icons.video_library_outlined
+                              : Icons.photo_library_outlined,
+                          text: 'No ${_noun}s yet. Tap Add to start.',
+                        ),
+                      )
+                    : GridView.builder(
+                        padding: const EdgeInsets.fromLTRB(8, 8, 8, 88),
+                        gridDelegate:
+                            const SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: 140,
+                          crossAxisSpacing: 6,
+                          mainAxisSpacing: 6,
+                        ),
+                        itemCount: _files.length,
+                        itemBuilder: (_, i) => _tile(i),
+                      ),
+          ),
         ],
       ),
-      body: photoItems.isEmpty
-          ? const Center(child: Text("No photos yet"))
-          : Padding(
-              padding: const EdgeInsets.all(8.0),
-              child: GridView.builder(
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 3,
-                  crossAxisSpacing: 6,
-                  mainAxisSpacing: 6,
-                ),
-                itemCount: photoItems.length,
-                itemBuilder: (context, index) {
-                  final item = photoItems[index];
-                  return GestureDetector(
-                    onTap: () {
-                      if (selectionMode) {
-                        setState(() {
-                          if (selectedIds.contains(item.id)) {
-                            selectedIds.remove(item.id);
-                            if (selectedIds.isEmpty) selectionMode = false;
-                          } else {
-                            selectedIds.add(item.id);
-                          }
-                        });
-                      } else {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => PhotoViewScreen(
-                              photos: photoItems,
-                              initialIndex: index,
-                            ),
-                          ),
-                        );
-                      }
-                    },
-                    onLongPress: () => setState(() {
-                      selectionMode = true;
-                      selectedIds.add(item.id);
-                    }),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Image.file(File(item.path), fit: BoxFit.cover),
-                        if (selectedIds.contains(item.id))
-                          Container(
-                            color: Colors.black54,
-                            child: const Icon(Icons.check, color: Colors.white),
-                          ),
-                      ],
-                    ),
-                  );
-                },
-              ),
+      floatingActionButton: _progress != null || selecting
+          ? null
+          : FloatingActionButton.extended(
+              // Two pages are alive at once, so each needs its own tag.
+              heroTag: _noun,
+              onPressed: _import,
+              icon: const Icon(Icons.add),
+              label: const Text('Add'),
             ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _pickPhoto,
-        child: const Icon(Icons.add),
-      ),
     );
   }
 }
 
-// ---------------- Video Swiper (TikTok style) ----------------
-class VideoSwiperScreen extends StatefulWidget {
-  final List<MediaItem> videos;
+// ---------------- Full screen viewer ----------------
+class ViewerScreen extends StatefulWidget {
+  final List<File> files;
   final int initialIndex;
-  const VideoSwiperScreen({required this.videos, required this.initialIndex});
+  final bool isVideo;
+  const ViewerScreen({
+    super.key,
+    required this.files,
+    required this.initialIndex,
+    required this.isVideo,
+  });
 
   @override
-  _VideoSwiperScreenState createState() => _VideoSwiperScreenState();
+  State<ViewerScreen> createState() => _ViewerScreenState();
 }
 
-class _VideoSwiperScreenState extends State<VideoSwiperScreen> {
-  late PageController _pageController;
+class _ViewerScreenState extends State<ViewerScreen> {
+  late final PageController _controller =
+      PageController(initialPage: widget.initialIndex);
+  late int _index = widget.initialIndex;
 
   @override
-  void initState() {
-    super.initState();
-    _pageController = PageController(initialPage: widget.initialIndex);
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
   }
 
   @override
@@ -666,197 +830,74 @@ class _VideoSwiperScreenState extends State<VideoSwiperScreen> {
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black,
-        iconTheme: IconThemeData(color: Colors.white),
+        title: Text('${_index + 1} / ${widget.files.length}'),
       ),
       body: PageView.builder(
-        controller: _pageController,
-        scrollDirection: Axis.vertical, // vertical swipe like TikTok
-        itemCount: widget.videos.length,
-        itemBuilder: (context, index) {
-          final video = widget.videos[index];
-          return VideoPlayerItem(videoPath: video.path);
-        },
+        controller: _controller,
+        // Videos swipe up and down, photos left and right.
+        scrollDirection: widget.isVideo ? Axis.vertical : Axis.horizontal,
+        itemCount: widget.files.length,
+        onPageChanged: (i) => setState(() => _index = i),
+        itemBuilder: (_, i) => widget.isVideo
+            ? VideoPage(path: widget.files[i].path, active: i == _index)
+            : InteractiveViewer(
+                maxScale: 5,
+                child: Center(child: Image.file(widget.files[i])),
+              ),
       ),
     );
   }
 }
 
-class VideoPlayerItem extends StatefulWidget {
-  final String videoPath;
-  const VideoPlayerItem({required this.videoPath});
+class VideoPage extends StatefulWidget {
+  final String path;
+  final bool active;
+  const VideoPage({super.key, required this.path, required this.active});
 
   @override
-  _VideoPlayerItemState createState() => _VideoPlayerItemState();
+  State<VideoPage> createState() => _VideoPageState();
 }
 
-class _VideoPlayerItemState extends State<VideoPlayerItem> {
+class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
+  static bool _ready = false;
   late final Player _player;
   late final VideoController _controller;
 
   @override
   void initState() {
     super.initState();
+    // Loaded on first playback so it does not slow down app start.
+    if (!_ready) {
+      MediaKit.ensureInitialized();
+      _ready = true;
+    }
     _player = Player();
     _controller = VideoController(_player);
-    _player.open(Media(widget.videoPath));
+    _player.setPlaylistMode(PlaylistMode.loop);
+    _player.open(Media(widget.path), play: widget.active);
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didUpdateWidget(VideoPage old) {
+    super.didUpdateWidget(old);
+    if (widget.active != old.active) {
+      widget.active ? _player.play() : _player.pause();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) _player.pause();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _player.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 10, bottom: 15),
-      child: Center(
-        child: Video(controller: _controller, fit: BoxFit.contain),
-      ),
-    );
-  }
-}
-
-// ---------------- Photo Swiper (horizontal) ----------------
-class PhotoViewScreen extends StatefulWidget {
-  final List<MediaItem> photos;
-  final int initialIndex;
-  const PhotoViewScreen({required this.photos, required this.initialIndex});
-
-  @override
-  _PhotoViewScreenState createState() => _PhotoViewScreenState();
-}
-
-class _PhotoViewScreenState extends State<PhotoViewScreen> {
-  late PageController _pageController;
-
-  @override
-  void initState() {
-    super.initState();
-    _pageController = PageController(initialPage: widget.initialIndex);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(title: const Text("Photo Viewer")),
-      body: PageView.builder(
-        controller: _pageController,
-        itemCount: widget.photos.length,
-        itemBuilder: (context, index) {
-          final photo = widget.photos[index];
-          return InteractiveViewer(
-            child: Image.file(File(photo.path), fit: BoxFit.contain),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class ChangePasswordScreen extends StatefulWidget {
-  @override
-  _ChangePasswordScreenState createState() => _ChangePasswordScreenState();
-}
-
-class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
-  final _oldPasswordController = TextEditingController();
-  final _newPasswordController = TextEditingController();
-  final _confirmPasswordController = TextEditingController();
-
-  String? _savedPassword;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadSavedPassword();
-  }
-
-  Future<void> _loadSavedPassword() async {
-    final prefs = await SharedPreferences.getInstance();
-    setState(() {
-      _savedPassword = prefs.getString("password");
-    });
-  }
-
-  Future<void> _changePassword() async {
-    final oldPass = _oldPasswordController.text.trim();
-    final newPass = _newPasswordController.text.trim();
-    final confirmPass = _confirmPasswordController.text.trim();
-
-    if (oldPass != _savedPassword) {
-      _showMessage("❌ Old password is incorrect");
-      return;
-    }
-
-    if (newPass.isEmpty || confirmPass.isEmpty) {
-      _showMessage("⚠️ Please fill all fields");
-      return;
-    }
-
-    if (newPass != confirmPass) {
-      _showMessage("❌ New passwords do not match");
-      return;
-    }
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString("password", newPass);
-
-    _showMessage("✅ Password changed successfully!");
-    Navigator.pop(context);
-  }
-
-  void _showMessage(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text("Change Password")),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            TextField(
-              keyboardType: TextInputType.number,
-              controller: _oldPasswordController,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: "Old Password",
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 15),
-            TextField(
-              keyboardType: TextInputType.number,
-              controller: _newPasswordController,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: "New Password",
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 15),
-            TextField(
-              keyboardType: TextInputType.number,
-              controller: _confirmPasswordController,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: "Confirm New Password",
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 25),
-            ElevatedButton(
-              onPressed: _changePassword,
-              child: const Text("Change Password"),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Video(controller: _controller);
 }
