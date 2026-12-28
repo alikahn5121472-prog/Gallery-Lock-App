@@ -19,6 +19,11 @@ jobs:
         run: |
           sed -i 's/applicationId = "com.example.private_video_gallery"/applicationId = "com.example.private_video_gallery.test"/' android/app/build.gradle.kts
           sed -i 's/>Notes</>Notes Test</' android/app/src/main/res/values/strings.xml
+      # Keeps the same signing key, so a newer APK installs over this one.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore
       - run: flutter pub get
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4

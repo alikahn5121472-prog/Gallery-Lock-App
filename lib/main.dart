@@ -55,10 +55,7 @@ class _GalleryAppState extends State<GalleryApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused && gUnlocked && !gPickerOpen) {
       gUnlocked = false;
-      navigatorKey.currentState?.pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const PinScreen()),
-        (_) => false,
-      );
+      navigatorKey.currentState?.popUntil((route) => route.isFirst);
     }
   }
 
@@ -81,9 +78,32 @@ class _GalleryAppState extends State<GalleryApp> with WidgetsBindingObserver {
           behavior: SnackBarBehavior.floating,
         ),
       ),
-      home: const PinScreen(),
+      home: const StartScreen(),
     );
   }
+}
+
+// ---------------- Start: PIN setup once, then always the notepad -------
+class StartScreen extends StatefulWidget {
+  const StartScreen({super.key});
+
+  @override
+  State<StartScreen> createState() => _StartScreenState();
+}
+
+class _StartScreenState extends State<StartScreen> {
+  late final Future<bool> _hasPin = PinStore.migrate().then(
+    (_) => PinStore.exists(),
+  );
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<bool>(
+        future: _hasPin,
+        builder: (_, snap) {
+          if (!snap.hasData) return const Scaffold();
+          return snap.data! ? const NotepadScreen() : const PinScreen();
+        },
+      );
 }
 
 // ---------------- PIN storage ----------------
@@ -238,7 +258,10 @@ class _PinScreenState extends State<PinScreen> {
       } else if (_stage == PinStage.current) {
         _reset(PinStage.create);
       } else {
-        _open();
+        gUnlocked = true;
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const HomeScreen()),
+        );
       }
     } else if (_stage == PinStage.create) {
       if (pin.length < 4) {
@@ -259,16 +282,11 @@ class _PinScreenState extends State<PinScreen> {
             .showSnackBar(const SnackBar(content: Text('PIN changed')));
         Navigator.pop(context);
       } else {
-        _open();
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const NotepadScreen()),
+        );
       }
     }
-  }
-
-  void _open() {
-    gUnlocked = true;
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const DecoyScreen()),
-    );
   }
 
   void _press(String digit) {
@@ -364,7 +382,7 @@ class _PinScreenState extends State<PinScreen> {
     if (_stage == PinStage.loading) return const Scaffold();
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: widget.changing ? AppBar() : null,
+      appBar: Navigator.of(context).canPop() ? AppBar() : null,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -404,24 +422,174 @@ class _PinScreenState extends State<PinScreen> {
   }
 }
 
-// ---------------- Decoy screen (long press to open the gallery) ----------
-class DecoyScreen extends StatelessWidget {
-  const DecoyScreen({super.key});
+// ---------------- Notepad (long press the three dots for the gallery) ----
+final _noteTheme = ThemeData(useMaterial3: true, colorSchemeSeed: Colors.amber);
+
+class NotepadScreen extends StatefulWidget {
+  const NotepadScreen({super.key});
+
+  @override
+  State<NotepadScreen> createState() => _NotepadScreenState();
+}
+
+class _NotepadScreenState extends State<NotepadScreen> {
+  List<String> _notes = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() => _notes = prefs.getStringList('notes') ?? []);
+  }
+
+  Future<void> _save() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('notes', _notes);
+  }
+
+  Future<void> _edit([int? index]) async {
+    final text = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => NoteEditor(text: index == null ? '' : _notes[index]),
+      ),
+    );
+    if (text == null || !mounted) return;
+    setState(() {
+      if (index != null) _notes.removeAt(index);
+      if (text.trim().isNotEmpty) _notes.insert(0, text);
+    });
+    await _save();
+  }
+
+  void _openGallery() {
+    HapticFeedback.mediumImpact();
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const PinScreen()),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Notes')),
-      body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onLongPress: () {
-          HapticFeedback.mediumImpact();
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute(builder: (_) => const HomeScreen()),
-          );
+    return Theme(
+      data: _noteTheme,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Notepad'),
+          actions: [
+            // Looks like an ordinary menu icon; only a long press works.
+            InkResponse(
+              onTap: () {},
+              onLongPress: _openGallery,
+              child: const Padding(
+                padding: EdgeInsets.all(12),
+                child: Icon(Icons.more_vert),
+              ),
+            ),
+          ],
+        ),
+        body: _notes.isEmpty
+            ? const Center(child: Text('No notes yet'))
+            : ListView.builder(
+                padding: const EdgeInsets.fromLTRB(8, 8, 8, 88),
+                itemCount: _notes.length,
+                itemBuilder: (_, i) => Card(
+                  child: ListTile(
+                    title: Text(
+                      _notes[i],
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () => _edit(i),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () {
+                        final removed = _notes[i];
+                        setState(() => _notes.removeAt(i));
+                        _save();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: const Text('Note deleted'),
+                            action: SnackBarAction(
+                              label: 'Undo',
+                              onPressed: () {
+                                setState(() => _notes.insert(0, removed));
+                                _save();
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+        floatingActionButton: FloatingActionButton(
+          onPressed: _edit,
+          child: const Icon(Icons.add),
+        ),
+      ),
+    );
+  }
+}
+
+/// Returns the text to the notepad when closed with back or the tick.
+class NoteEditor extends StatefulWidget {
+  final String text;
+  const NoteEditor({super.key, required this.text});
+
+  @override
+  State<NoteEditor> createState() => _NoteEditorState();
+}
+
+class _NoteEditorState extends State<NoteEditor> {
+  late final _text = TextEditingController(text: widget.text);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Theme(
+      data: _noteTheme,
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) Navigator.pop(context, _text.text);
         },
-        child: const Center(
-          child: EmptyState(icon: Icons.note_outlined, text: 'No notes yet'),
+        child: Scaffold(
+          appBar: AppBar(
+            title: const Text('Note'),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.check),
+                onPressed: () => Navigator.pop(context, _text.text),
+              ),
+            ],
+          ),
+          body: Padding(
+            padding: const EdgeInsets.all(16),
+            child: TextField(
+              controller: _text,
+              autofocus: true,
+              expands: true,
+              maxLines: null,
+              textAlignVertical: TextAlignVertical.top,
+              decoration: const InputDecoration(
+                border: InputBorder.none,
+                hintText: 'Start writing...',
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -457,6 +625,13 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _index = 0;
+
+  @override
+  void dispose() {
+    // Leaving the gallery locks it again.
+    gUnlocked = false;
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
