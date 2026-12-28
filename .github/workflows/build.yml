@@ -12,6 +12,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: 3.35.x
       # A separate app ID lets this test build install beside the old app,
       # so the old app and its files are not touched.
       - name: Make a separate test app
